@@ -1,12 +1,12 @@
 import asyncio
 import io
 import logging
+import urllib.parse
 from PIL import Image
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
 from aiogram.types import Message
 from google import genai
-from duckduckgo_search import DDGS
 
 TELEGRAM_TOKEN = "9131606631:AAEsxTiFOpfaOcLchQIHaFn-Ta_qNvBtAp8"
 GEMINI_API_KEY = "AQ.Ab8RN6LE9ytsCfiXqGfjXJGDxsA_8Vg7yHWzqpC_iT9Ff2vloA"
@@ -16,38 +16,21 @@ bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-def search_marketplaces(query_cn: str, query_jp: str) -> str:
-sites = {
-"Taobao": f"{query_cn} site:taobao.com",
-"Xianyu (Рыбка)": f"{query_cn} site:goofish.com",
-"Poizon (Dewu)": f"{query_cn} site:dewu.com OR site:poizon.com",
-"95 (95分)": f"{query_cn} site:95fen.com",
-"Mercari Japan": f"{query_jp} site:https://mercari.com",
-}
-found_links = []
-with DDGS() as ddgs:
-for name, q in sites.items():
-try:
-results = list(ddgs.text(q, max_results=2))
-for r in results:
-found_links.append(f"• <b>{name}</b>: <a href='{r['href']}'>{r['title'][:45]}...</a>")
-except Exception:
-continue
-return "\n".join(found_links) if found_links else "Прямых веб-ссылок не найдено — используй иероглифы ниже для поиска внутри приложений."
-
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
 await message.answer(
-"👋 <b>SOPRANO.STORE Search Bot готов к работе!</b>\n\n"
-"Отправь мне <b>фото вещи</b> (можешь добавить подпись: <i>нужно 1:1 качество, бюджет до 300 юаней</i>).\n"
-"Я определю модель, дам теги лучшего качества для <b>Pinduoduo, 1688, Xianyu и 95</b> и найду ссылки.",
+"👋 <b>Syndicate.Store Search Bot готов к работе!</b>\n\n"
+"Отправь мне <b>фото вещи</b> и в подписи укажи:\n"
+"1. <b>Оригинал</b> или <b>реплика 1:1</b>\n"
+"2. <b>Лимит цены в юанях</b> (например: <i>реплика 1:1, до 850 юаней</i>)\n\n"
+"Я определю модель, подберу запросы только под проверенных селлеров с большими продажами и дам ссылки.",
 parse_mode="HTML"
 )
 
 @dp.message(F.photo)
 async def handle_photo(message: Message):
-wait_msg = await message.answer("🔍 Анализирую вещь и проверяю площадки...")
-user_note = message.caption or "Максимальное качество 1:1"
+wait_msg = await message.answer("🔍 Анализирую вещь и подбираю проверенных поставщиков...")
+user_note = message.caption or "Топовая реплика 1:1, без жёсткого лимита цены"
 
 photo = message.photo[-1]
 file_info = await bot.get_file(photo.file_id)
@@ -55,14 +38,15 @@ photo_bytes = await bot.download_file(file_info.file_path)
 img = Image.open(io.BytesIO(photo_bytes.read()))
 
 prompt = f"""
-Ты байер люксового стритвира (Bape, Amiri, Stone Island, Corteiz и др.).
-Пожелание покупателя: {user_note}.
-Изучи фото и верни ответ СТРОГО в таком формате без лишних вступлений:
+Ты профессиональный байер и сорсер для магазина Syndicate.Store (Bape, Amiri, Stone Island, Corteiz и др.).
+Запрос владельца (тип вещи и бюджет в юанях CNY): {user_note}.
+
+Изучи фото и верни ответ СТРОГО по пунктам без лишней воды:
 МОДЕЛЬ: [Точный бренд, название модели, цвет, коллекция]
-ЦЕНА: [Ориентир цены в юанях CNY за топовую реплику 1:1 и оригинал]
-CN_ПОИСК: [Только поисковый запрос на китайском + теги лучшего качества: 正确版本 顶版 1:1 纯原]
-JP_ПОИСК: [Только поисковый запрос на японском для Mercari + 美品]
-СОВЕТ: [1 короткое предложение, на что смотреть на бирках или материале при выкупе]
+ВЕРДИКТ ПО БЮДЖЕТУ: [Хватит ли указанного бюджета в юанях для оригинала или 1:1 реплики; реальный диапазон цен в CNY]
+CN_ПОИСК: [Поисковый запрос на китайском. Если нужен ОРИГИНАЛ — добавь: 正品 专柜 现货 95分. Если РЕПЛИКА 1:1 — добавь: 正确版本 顶版 1:1 纯原]
+JP_ПОИСК: [Поисковый запрос на японском для Mercari + 美品 или 正規品]
+ОТБОР СЕЛЛЕРОВ: [Конкретные критерии, как отфильтровать лучших поставщиков на Pinduoduo/1688/Xianyu/95 именно по этой вещи: минимальное кол-во продаж, рейтинг магазина в коронах/бриллиантах, процент повторных покупок и на что смотреть на фото отзывов]
 """
 
 try:
@@ -80,20 +64,26 @@ try:
         elif line.startswith("JP_ПОИСК:"):
             jp_query = line.replace("JP_ПОИСК:", "").strip()
 
-    links_block = await asyncio.to_thread(search_marketplaces, cn_query, jp_query)
+    q_cn = urllib.parse.quote(cn_query)
+    q_jp = urllib.parse.quote(jp_query)
 
     reply = (
-        f"📦 <b>Результат разбора SOPRANO.STORE</b>\n\n"
+        f"📦 <b>Разбор для Syndicate.Store</b>\n\n"
         f"{text}\n\n"
         f"📋 <b>Скопируй для Pinduoduo / 1688 / Xianyu / 95:</b>\n"
         f"<code>{cn_query}</code>\n\n"
         f"🇯🇵 <b>Для Mercari Japan:</b>\n"
         f"<code>{jp_query}</code>\n\n"
-        f"🔗 <b>Найденные лоты в сети:</b>\n{links_block}"
+        f"🔗 <b>Поиск проверенных лотов:</b>\n"
+        f"• <a href='https://taobao.com{q_cn}&sort=sale-desc'>Taobao (по продажам)</a> | "
+        f"<a href='https://goofish.com{q_cn}'>Xianyu (Рыбка)</a>\n"
+        f"• <a href='https://mercari.com{q_jp}'>Mercari Japan</a> | "
+        f"<a href='https://google.com{q_cn}+site:dewu.com+OR+site:95fen.com'>Poizon / 95</a>"
     )
     await wait_msg.edit_text(reply, parse_mode="HTML", disable_web_page_preview=True)
 except Exception as e:
     await wait_msg.edit_text(f"❌ Ошибка при обработке: {e}")
 async def main():
 await dp.start_polling(bot)
+
 asyncio.run(main())
